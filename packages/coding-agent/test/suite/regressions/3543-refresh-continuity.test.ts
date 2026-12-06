@@ -140,3 +140,128 @@ test("file-backed refresh does not adopt a replacement account", async () => {
 		rmSync(directory, { recursive: true, force: true });
 	}
 });
+
+const siwcStale: OAuthCredential = {
+	type: "oauth",
+	access: "siwc-old-access",
+	refresh: "siwc-old-refresh",
+	expires: 1,
+	route: "siwc",
+	issuer: "https://auth.openai.com",
+	subject: "subject-1",
+	clientId: "client-1",
+};
+
+/** A provider that names both credentials as one account, which a sign-in route alone must not be trusted to mean. */
+function sameIdentityOauth(onRefresh: () => Promise<OAuthCredential>): OAuthAuth {
+	return {
+		name: "fixture",
+		login: async () => fresh,
+		refresh: async () => onRefresh(),
+		toAuth: async (credential) => ({ apiKey: credential.access }),
+		accountIdentity: () => "same-account",
+	};
+}
+
+async function storedReplacement(
+	replacement: OAuthCredential,
+): Promise<{ path: string; read: () => Promise<unknown> }> {
+	const directory = mkdtempSync(join(tmpdir(), "senpi-refresh-route-"));
+	const path = join(directory, "auth.json");
+	await AuthStorage.create(path).modify("fixture", async () => ({
+		...replacement,
+		accounts: [{ ...replacement, name: "default" }],
+	}));
+	return { path, read: async () => AuthStorage.create(path).read("fixture") };
+}
+
+test("a replacement on another sign-in route is rejected even when the token identity matches", async () => {
+	const replacement: OAuthCredential = { ...fresh, access: "codex-access", refresh: "codex-refresh" };
+	const store = await storedReplacement(replacement);
+	let exchanges = 0;
+	try {
+		await expect(
+			refreshOAuthCredential({
+				credentials: AuthStorage.create(store.path),
+				providerId: "fixture",
+				oauth: sameIdentityOauth(async () => {
+					exchanges++;
+					return fresh;
+				}),
+				stale: siwcStale,
+				isStale: (credential) => credential.expires === 1,
+				signal: AbortSignal.timeout(5_000),
+				owning: true,
+			}),
+		).rejects.toMatchObject({ name: "OAuthRefreshIdentityError" });
+		expect(exchanges).toBe(0);
+		expect(await store.read()).toMatchObject(replacement);
+	} finally {
+		rmSync(join(store.path, ".."), { recursive: true, force: true });
+	}
+});
+
+test("a SIWC replacement issued to another client is rejected under the same token identity", async () => {
+	const replacement: OAuthCredential = {
+		...fresh,
+		route: "siwc",
+		issuer: siwcStale.issuer,
+		subject: siwcStale.subject,
+		clientId: "client-2",
+		access: "siwc-other-client-access",
+		refresh: "siwc-other-client-refresh",
+	};
+	const store = await storedReplacement(replacement);
+	let exchanges = 0;
+	try {
+		await expect(
+			refreshOAuthCredential({
+				credentials: AuthStorage.create(store.path),
+				providerId: "fixture",
+				oauth: sameIdentityOauth(async () => {
+					exchanges++;
+					return fresh;
+				}),
+				stale: siwcStale,
+				isStale: (credential) => credential.expires === 1,
+				signal: AbortSignal.timeout(5_000),
+				owning: true,
+			}),
+		).rejects.toMatchObject({ name: "OAuthRefreshIdentityError" });
+		expect(exchanges).toBe(0);
+	} finally {
+		rmSync(join(store.path, ".."), { recursive: true, force: true });
+	}
+});
+
+test("a SIWC replacement from the same registration is adopted without an exchange", async () => {
+	const replacement: OAuthCredential = {
+		...fresh,
+		route: "siwc",
+		issuer: siwcStale.issuer,
+		subject: siwcStale.subject,
+		clientId: siwcStale.clientId,
+		access: "siwc-same-client-access",
+		refresh: "siwc-same-client-refresh",
+	};
+	const store = await storedReplacement(replacement);
+	let exchanges = 0;
+	try {
+		const result = await refreshOAuthCredential({
+			credentials: AuthStorage.create(store.path),
+			providerId: "fixture",
+			oauth: sameIdentityOauth(async () => {
+				exchanges++;
+				return fresh;
+			}),
+			stale: siwcStale,
+			isStale: (credential) => credential.expires === 1,
+			signal: AbortSignal.timeout(5_000),
+			owning: true,
+		});
+		expect(exchanges).toBe(0);
+		expect(result?.type === "oauth" ? result.access : undefined).toBe(replacement.access);
+	} finally {
+		rmSync(join(store.path, ".."), { recursive: true, force: true });
+	}
+});

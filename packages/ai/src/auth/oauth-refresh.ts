@@ -72,6 +72,19 @@ class OAuthRefreshAccountChangedError extends OAuthRefreshIdentityError {
 	}
 }
 
+/** A concurrent replacement must keep the sign-in route, and a SIWC one its registration, before identity is consulted. */
+function assertSameRoute(providerId: string, original: OAuthCredential, current: OAuthCredential): void {
+	const route = original.route ?? "codex";
+	if (route !== (current.route ?? "codex")) throw new OAuthRefreshAccountChangedError(providerId);
+	if (route !== "siwc") return;
+	for (const field of ["issuer", "subject", "clientId"] as const) {
+		const saved = original[field];
+		if (typeof saved === "string" && saved !== "" && typeof current[field] === "string" && current[field] !== saved) {
+			throw new OAuthRefreshAccountChangedError(providerId);
+		}
+	}
+}
+
 async function assertAccountContinuity(
 	providerId: string,
 	original: OAuthCredential,
@@ -79,10 +92,18 @@ async function assertAccountContinuity(
 	accountIdentity: OAuthAuth["accountIdentity"],
 ): Promise<void> {
 	if (!current) return;
-	const originalIdentity = accountIdentity?.(original);
-	const currentIdentity = accountIdentity?.(current);
-	if (originalIdentity !== undefined && currentIdentity !== undefined) {
-		if (originalIdentity !== currentIdentity) throw new OAuthRefreshAccountChangedError(providerId);
+	assertSameRoute(providerId, original, current);
+	if ((original.route ?? "codex") !== "siwc") {
+		const originalIdentity = accountIdentity?.(original);
+		const currentIdentity = accountIdentity?.(current);
+		if (originalIdentity !== undefined && currentIdentity !== undefined) {
+			if (originalIdentity !== currentIdentity) throw new OAuthRefreshAccountChangedError(providerId);
+			return;
+		}
+	} else if (
+		["issuer", "subject", "clientId"].some((field) => typeof original[field] === "string" && original[field] !== "")
+	) {
+		// A saved SIWC registration names its account, and `assertSameRoute` proved the replacement kept it.
 		return;
 	}
 	if (original.access !== current.access && original.refresh !== current.refresh) {
@@ -198,6 +219,7 @@ async function serializeExchange(request: OAuthRefreshRequest, signal: AbortSign
 	const originalAccount = slotName === undefined ? oauth.accountIdentity?.(request.stale) : undefined;
 	const assertOriginalAccount = (credential: Credential | undefined) => {
 		if (slotName !== undefined || credential?.type !== "oauth") return;
+		assertSameRoute(providerId, request.stale, credential);
 		const currentSlot = findFlatOAuthSlot(credential, oauth.accountIdentity);
 		const currentAccount = oauth.accountIdentity?.(credential);
 		if (

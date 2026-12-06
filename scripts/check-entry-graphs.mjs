@@ -55,7 +55,9 @@ const BUDGETS = {
 			// (a rate limit with the soonest unblock time), read through provider-diagnostic.ts, which validates it
 			// against utils/provider-diagnostic-vocabulary.ts from utils/provider-diagnostic-carrier.ts. All three are
 			// dependency-free leaves. Measured with senpi#4099 in the graph: 36 files.
-			maxFiles: 36,
+			// +1 (senpi#3543): auth/oauth-refresh-continuity.ts, the token-bound receipt oauth-refresh.ts writes
+			// beside the credential a completed refresh replaced; value-imported, so it joins this graph. Measured: 37 files.
+			maxFiles: 37,
 			forbid: ["providers/", "models.generated.ts", "index.ts", "utils/validation.ts", "utils/typebox-helpers.ts"],
 		},
 		"./utils/*": {

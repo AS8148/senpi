@@ -792,6 +792,8 @@ describe("OpenAI ChatGPT OAuth", () => {
 				scopes: scope.split(" "),
 				// W2 records whether the granted scopes allow direct token use.
 				planUsageEnabled: true,
+				// #3543 records the token pair a completed refresh replaced.
+				refreshContinuity: expect.any(String),
 			});
 		},
 	);
